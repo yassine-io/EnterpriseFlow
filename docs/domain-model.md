@@ -7,10 +7,10 @@ Each multiplicity counts instances at that end per instance at the other
 end. The diagrams show selected attributes. The database model specifies
 nullable fields and foreign keys. V1 excludes comments and attachments.
 
-**Creation conflict (D3).** An ADMIN may create a project globally, but
-the creator must become its first owner. Every owner must be an active
-member and ADMIN cannot join. No ADMIN creation flow satisfies all four
-rules. This design leaves that case open without granting an exception.
+**Review required.** The [D3 proposal](open-decisions.md#d3-project-ownership-and-authority)
+keeps ADMIN as creator and assigns initial ownership to the selected
+department's primary manager. The existing creator-as-owner rule remains
+in force pending explicit approval.
 
 ## Accounts and departments
 
@@ -60,8 +60,9 @@ A department requires one enabled MANAGER from creation. An employee belongs
 to at most one department and inherits its primary manager. There is no
 separate supervisor field. Before disabling a manager, ADMIN must replace
 them in every department they manage. Record each reassignment while
-preserving profiles and historical references. Disabling an account prevents
-authentication and notification access and retains its notifications.
+preserving profiles and historical references. Deactivate accounts instead
+of deleting them. Disabled users cannot authenticate or access notifications.
+Their existing notifications and history remain intact.
 
 ## Projects and membership
 
@@ -92,10 +93,22 @@ classDiagram
     User "1" -- "0..*" ProjectMember : participates through
 ```
 
-A project's department and original creator never change. The creator
-becomes its first owner. Each project must always have one current owner
-with an active membership in that project. This requires at least one
-membership period per project, including at creation.
+A project's department and original creator never change. Each project
+must have exactly one current owner and an active membership for that
+owner in the same project. The UML lower bound of one membership period
+counts all periods. The service must also ensure one of them is open for
+the owner at commit.
+
+Under the approved rule the creator becomes the initial owner. An authorized
+MANAGER creates the project and joins it in the same transaction. ADMIN
+has global creation rights but cannot join, so the current rules prevent
+that transaction for ADMIN.
+
+**Proposed ADMIN exception, pending confirmation.** Record the ADMIN in
+`createdByUserId` and the department's primary manager in `ownerUserId`.
+Open a membership for that manager only. If the manager is ineligible,
+abort creation. Future transfers change the owner while preserving the
+creator. See the [transaction checks](database-model.md#transactions).
 
 | Global role | Projects | Membership |
 | --- | --- | --- |
@@ -122,7 +135,7 @@ one period per user and project can be active at a time.
 | `ON_HOLD` | `ACTIVE`, `COMPLETED` |
 | `COMPLETED` | None |
 
-The proposed mapping uses `archivedAt` to represent the ARCHIVED state
+The selected mapping uses `archivedAt` to represent the ARCHIVED state
 separately from workflow status. Archiving preserves tasks, memberships,
 history and the underlying status. Only a dedicated restore operation can
 leave the archived state. An authorized manager can restore the project.
@@ -183,6 +196,8 @@ classDiagram
     }
     class ProjectLifecycleHistory {
         LifecycleAction action
+        Instant previousArchivedAt
+        Instant newArchivedAt
         ProjectStatus statusAtAction
     }
     class ProjectOwnershipHistory {
@@ -196,6 +211,8 @@ classDiagram
     }
     class TaskLifecycleHistory {
         LifecycleAction action
+        Instant previousArchivedAt
+        Instant newArchivedAt
         TaskStatus statusAtAction
         UUID assigneeUserId
     }
@@ -212,10 +229,13 @@ classDiagram
     Task "1" -- "0..*" TaskAssignmentHistory : assignments
 ```
 
-Each entry references exactly one parent. The proposed records include
-an ID, actor and timestamp. A user may act in many changes. The actor can
-differ from the previous and new holders. `DepartmentManagerHistory` is a
-proposed way to retain reassignments. See [history fields](database-model.md#history)
+Every history entry references one parent and has a UUID, a user actor
+and a change timestamp. A user may act in many changes and may differ
+from either affected user. Lifecycle entries record the archive timestamp
+before and after the action alongside the preserved workflow status.
+Manager reassignment history is mandatory. The `DepartmentManagerHistory`
+entity awaits [D7 confirmation](open-decisions.md#d7-historical-records).
+See [history fields](database-model.md#history)
 for the user references and [transaction rules](database-model.md#transactions)
 for how changes and history stay consistent.
 
@@ -227,9 +247,26 @@ confirmed delivery from details awaiting review in D8.
 | Event | Trigger | Recipient |
 | --- | --- | --- |
 | `TASK_ASSIGNED` | An unassigned task receives an assignee | New assignee proposed |
-| `TASK_REASSIGNED` | The assignee changes | Previous and new assignees when applicable |
+| `TASK_REASSIGNED` | An existing assignee is replaced | Previous and new assignees when applicable |
 | `PROJECT_MEMBER_ADDED` | A membership period opens, including re-entry | Added member proposed |
 | `PROJECT_MEMBER_REMOVED` | A membership period closes | Removed member proposed |
 
-Only an enabled recipient can access their own notifications. Account
-deactivation preserves every notification. No email delivery is in scope.
+[D8](open-decisions.md#d8-notifications) proposes treating removal of an
+assignee as a reassignment with only the previous recipient. Only an
+enabled recipient can access their own notifications. Account deactivation
+preserves every notification. No email delivery is in scope.
+
+## Enum scope for review
+
+| Type | Values | Basis |
+| --- | --- | --- |
+| `Role` | `ADMIN`, `MANAGER`, `EMPLOYEE` | Approved global roles |
+| `ProjectStatus` | `PLANNED`, `ACTIVE`, `ON_HOLD`, `COMPLETED` | Approved workflow, archival stored separately |
+| `TaskStatus` | `TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE` | Approved workflow labels |
+| `TaskPriority` | `LOW`, `MEDIUM`, `HIGH`, `URGENT` | Approved priorities |
+| `NotificationType` | `TASK_ASSIGNED`, `TASK_REASSIGNED`, `PROJECT_MEMBER_ADDED`, `PROJECT_MEMBER_REMOVED` | Approved V1 events |
+| `LifecycleAction` | `ARCHIVE`, `RESTORE` | Technical default for the two lifecycle histories |
+
+This inventory specifies labels only. It grants no additional transitions
+or permissions. The [decision register](open-decisions.md) covers defaults
+for new records and permissions requiring approval.

@@ -2,9 +2,11 @@
 
 [Domain and UML](domain-model.md) · [Decision register](open-decisions.md)
 
-This design proposes a relational mapping for V1. Later Flyway migrations
-will define the schema and Hibernate will validate it. No business tables
-or migrations are implemented here.
+This V1 design selects technical defaults for review. The
+[decision register](open-decisions.md) identifies policy choices awaiting
+approval, including the proposed name requirements in D1. Later Flyway
+migrations will define the schema and Hibernate will validate it. No
+business tables or migrations are implemented here.
 
 ## Column conventions
 
@@ -45,7 +47,8 @@ CREATE UNIQUE INDEX uq_project_members_active
     WHERE left_at IS NULL;
 ```
 
-- Use check constraints for the [approved value sets](domain-model.md).
+- Persist [enum labels](domain-model.md#enum-scope-for-review) as text
+  with check constraints so reordering Java constants cannot change stored values.
   Restrict `role` to `ADMIN`, `MANAGER`, `EMPLOYEE` and project status to
   `PLANNED`, `ACTIVE`, `ON_HOLD`, `COMPLETED`. Task status permits `TODO`,
   `IN_PROGRESS`, `BLOCKED`, `DONE`. Priority permits `LOW`, `MEDIUM`, `HIGH`,
@@ -62,18 +65,20 @@ CREATE UNIQUE INDEX uq_project_members_active
 All seven proposed tables include `id`, the required parent FK shown below,
 `changed_at` and `changed_by_user_id` → `users` for the actor. Every additional
 `*_user_id` also references `users`. An actor may appear in any number of
-entries. The mapping covers user actions. D7 leaves initial events and
-automated actions open.
+entries. Preserve each row after insertion. The
+[D7 default](open-decisions.md#d7-historical-records) models changes by
+user actors. A separate department manager history table still needs
+confirmation. Its proposed fields support the required reassignment history.
 
 | Table | Parent FK | Change data |
 | --- | --- | --- |
 | `department_manager_history` | `department_id` → `departments` | `previous_manager_user_id`, `new_manager_user_id` |
 | `project_status_history` | `project_id` → `projects` | `previous_status`, `new_status` |
-| `project_lifecycle_history` | `project_id` → `projects` | `action`, `status_at_action` |
+| `project_lifecycle_history` | `project_id` → `projects` | `action`, `previous_archived_at?`, `new_archived_at?`, `status_at_action` |
 | `project_ownership_history` | `project_id` → `projects` | `previous_owner_user_id`, `new_owner_user_id` |
 | `task_status_history` | `task_id` → `tasks` | `previous_status`, `new_status`, `reason?` |
 | `task_assignment_history` | `task_id` → `tasks` | `previous_assignee_user_id?`, `new_assignee_user_id?` |
-| `task_lifecycle_history` | `task_id` → `tasks` | `action`, `status_at_action`, `assignee_user_id?` |
+| `task_lifecycle_history` | `task_id` → `tasks` | `action`, `previous_archived_at?`, `new_archived_at?`, `status_at_action`, `assignee_user_id?` |
 
 These rows describe changes. Require different old and new values for
 transfers, reassignments and status transitions. For task assignments,
@@ -87,9 +92,17 @@ when `new_status = 'BLOCKED'` or when `previous_status = 'DONE'` and
 with a row check that explicitly rejects null for those cases. A later
 change cannot overwrite an earlier reason.
 
-The proposed lifecycle action values are `ARCHIVE` and `RESTORE`.
-`status_at_action` captures the underlying status at each operation.
-Task lifecycle rows also capture the optional assignee. Keep these records
+Both lifecycle tables use a row check on the action and timestamps.
+
+| Action | `previous_archived_at` | `new_archived_at` |
+| --- | --- | --- |
+| `ARCHIVE` | Null | Required, equal to `changed_at` |
+| `RESTORE` | Required, copied from the parent's `archived_at` | Null |
+
+Explicitly reject null in the required column. The service locks the parent,
+copies its current archive timestamp, and writes the new value to the parent
+and history together. `status_at_action` captures the unchanged workflow
+status. Task lifecycle rows also capture the optional assignee. Keep these records
 separate from status, assignment and ownership history. Preserve historical
 references through deactivation, membership removal and archival. Avoid
 cascading deletes into history.
@@ -119,7 +132,8 @@ before writing. A failed check or history insert rolls back the change.
 | Create account or change role | Check one global role. Ensure MANAGER and EMPLOYEE have exactly one profile at commit. ADMIN may have none. A unique profile FK alone enforces only the upper bound. |
 | Create department or replace manager | Require an enabled MANAGER with a profile. On replacement update the manager FK and append manager history. Resolve employee supervision through the department, leaving profiles intact. |
 | Disable manager | ADMIN appoints a replacement for each managed department first. Coordinate with concurrent appointments and verify no department still points to that manager. Retain the account and history. D3 and D4 cover other outstanding responsibilities. |
-| Create project | Check department authorization. For an eligible creator, insert the project with creator and owner equal, then insert the creator's active membership before commit. Record the member addition. ADMIN creation remains blocked by D3. |
+| Create project as MANAGER | Check department authorization and creator eligibility. Set creator and owner to the acting manager. Insert the project and the manager's active membership together. |
+| ADMIN creation, proposed only | Pending [D3 approval](open-decisions.md#d3-project-ownership-and-authority), lock the department and verify its current primary manager is enabled, holds MANAGER and has a profile. Set `created_by_user_id` to ADMIN and `owner_user_id` to that manager. Insert the manager's active membership only. Roll back if the manager is ineligible. |
 | Transfer ownership | Check transfer authority and lock the project and candidate membership. Require an enabled MANAGER or EMPLOYEE with a profile and an open period for this project. Update only the owner reference and append ownership history. Preserve the creator. |
 | Add or remove member | Check management scope. Only MANAGER and EMPLOYEE can join. Insert a fresh period or set `left_at`. Serialize removal with transfers and assignments. Require ownership transfer before owner departure. D4 remains open for members with assigned tasks. |
 | Assign task | Verify project authorization and an open same-project membership for a non-null assignee. Coordinate with departure. Write the assignee and assignment history atomically. |
@@ -127,15 +141,24 @@ before writing. A failed check or history insert rolls back the change.
 | Change project status | Enforce the [transition matrix](domain-model.md#project-workflow) and authorization. Reject ordinary transitions while archived. Write status and history together. |
 | Archive or restore | Check permission and current lifecycle state. Set or clear `archived_at` and append lifecycle history. Restore only through the dedicated operation. Retain task assignment and status, project status, related tasks, memberships and all earlier history. |
 
-Apply the [notification triggers](domain-model.md#in-app-notifications) to
-successful changes only. Authenticate enabled accounts only. Scope every
-notification read or update to the enabled recipient. A recipient FK
-cannot authorize access.
+For each [notification trigger](domain-model.md#in-app-notifications),
+insert one notification per distinct recipient in the same transaction.
+The first membership at project creation counts as an addition. Apply
+the recipient policy once confirmed in D8. Authenticate enabled accounts
+only. Scope every notification read or update to the enabled recipient.
+A recipient FK cannot authorize access.
 
 ## Verification planned for implementation
 
-Run versioned migrations against PostgreSQL. Test concurrent membership
-creation, owner transfer versus departure, assignment versus departure,
-rollback after a failed history write, and restoration of completed projects
-and assigned tasks. Test role and recipient restrictions separately. These
-checks require implementation and are outside this documentation change.
+Run versioned migrations against PostgreSQL and check these outcomes.
+
+| Scenario | Expected outcome |
+| --- | --- |
+| Concurrent joins for one user and project | Only one open period commits. A later re-entry has a different UUID. |
+| Transfer or assignment races with departure | No owner or assignee points to a closed membership at commit. |
+| History or notification insert fails | The related operation and its side effects roll back together. |
+| Restore a completed project or assigned task | The workflow status and task assignment survive. Lifecycle timestamps reflect both operations. |
+| Disabled account or another recipient reads a notification | Access is denied and the original row remains. |
+| ADMIN creation if D3 is approved | ADMIN remains creator, only the eligible manager joins and owns the project. No partial project survives a failed eligibility check. |
+
+These are planned integration checks. This design does not exercise them.
