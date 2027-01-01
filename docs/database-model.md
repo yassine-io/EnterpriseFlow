@@ -4,9 +4,28 @@
 
 This V1 design selects technical defaults for review. The
 [decision register](open-decisions.md) identifies policy choices awaiting
-approval, including the proposed name requirements in D1. Later Flyway
-migrations will define the schema and Hibernate will validate it. No
-business tables or migrations are implemented here.
+approval, including the proposed name requirements in D1. Flyway V1
+creates `users` and Hibernate validates its mapping. The remaining tables
+and cross-module rules are planned.
+
+## User persistence
+
+[`User`](../src/main/java/com/enterpriseflow/user/domain/User.java) uses
+JPA-generated UUIDs. The [V1 migration](../src/main/resources/db/migration/V1__create_users.sql)
+requires a unique `email` of up to 255 characters. Construction strips
+surrounding whitespace and lowercases the whole address with `Locale.ROOT`.
+Use `User.normalizeEmail` for future lookups. The unique constraint handles
+concurrent inserts after application validation.
+
+The constructor expects an already encoded password hash in a
+dollar-delimited format such as bcrypt or Argon2, up to 255 characters.
+The format check guards against accidental plaintext input. The caller
+is responsible for hashing. The entity exposes no hash accessor.
+
+`role` stores the global enum name. New accounts default to enabled.
+Deactivation updates the flag and keeps the row. JPA callbacks set both
+`Instant` timestamps on insert and only `updated_at` on subsequent updates.
+Profile requirements and department checks belong to later services.
 
 ## Column conventions
 
@@ -14,7 +33,8 @@ business tables or migrations are implemented here.
   Each reference below is a UUID foreign key to the named table's `id`.
 - A trailing `?` marks a nullable column. All other fields are required
   in this proposal. Fields ending in `_at` use `timestamptz`, dates use
-  `date`, `enabled` uses `boolean` and other data fields use `text`.
+  `date`, `enabled` uses `boolean` and other data fields use `text` unless
+  bounded by the migration.
 - `users`, `departments`, `employee_profiles`, `projects` and `tasks`
   also have `created_at` and `updated_at`.
 
