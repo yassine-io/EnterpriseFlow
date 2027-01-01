@@ -51,7 +51,7 @@ CREATE UNIQUE INDEX uq_project_members_active
     WHERE left_at IS NULL;
 ```
 
-- Persist [enum labels](domain-model.md#enum-scope-for-review) as text
+- Persist [enum labels](domain-model.md#implemented-domain-enums) as text
   with check constraints so reordering Java constants cannot change stored values.
   Restrict `role` to `ADMIN`, `MANAGER`, `EMPLOYEE` and project status to
   `PLANNED`, `ACTIVE`, `ON_HOLD`, `COMPLETED`. Task status permits `TODO`,
@@ -120,12 +120,14 @@ when `new_status = 'BLOCKED'` or when `previous_status = 'DONE'` and
 with a row check that explicitly rejects null for those cases. A later
 change cannot overwrite an earlier reason.
 
-Both lifecycle tables use a row check on the action and timestamps.
+Project history uses `ProjectLifecycleAction` and task history uses
+`TaskLifecycleAction`. Both lifecycle tables use the same row check on
+the action and timestamps.
 
 | Action | `previous_archived_at` | `new_archived_at` |
 | --- | --- | --- |
-| `ARCHIVE` | Null | Required, equal to `changed_at` |
-| `RESTORE` | Required, copied from the parent's `archived_at` | Null |
+| `ARCHIVED` | Null | Required, equal to `changed_at` |
+| `RESTORED` | Required, copied from the parent's `archived_at` | Null |
 
 Explicitly reject null in the required column. The service locks the parent,
 copies its current archive timestamp, and writes the new value to the parent

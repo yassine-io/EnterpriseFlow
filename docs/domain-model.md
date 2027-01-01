@@ -224,7 +224,7 @@ classDiagram
         ProjectStatus newStatus
     }
     class ProjectLifecycleHistory {
-        LifecycleAction action
+        ProjectLifecycleAction action
         Instant previousArchivedAt
         Instant newArchivedAt
         ProjectStatus statusAtAction
@@ -239,7 +239,7 @@ classDiagram
         String reason
     }
     class TaskLifecycleHistory {
-        LifecycleAction action
+        TaskLifecycleAction action
         Instant previousArchivedAt
         Instant newArchivedAt
         TaskStatus statusAtAction
@@ -290,17 +290,21 @@ assignee as a reassignment with only the previous recipient. Only an
 enabled recipient can access their own notifications. Account deactivation
 preserves every notification. No email delivery is in scope.
 
-## Enum scope for review
+## Implemented domain enums
 
-| Type | Values | Basis |
+Each Java enum lives in its module's `domain` package under
+`com.enterpriseflow`. Workflow status survives archival and restoration.
+Reopening a task returns it to `IN_PROGRESS`, and overdue is calculated.
+
+| Type | Values | Purpose |
 | --- | --- | --- |
-| `Role` | `ADMIN`, `MANAGER`, `EMPLOYEE` | Approved global roles |
-| `ProjectStatus` | `PLANNED`, `ACTIVE`, `ON_HOLD`, `COMPLETED` | Approved workflow, archival stored separately |
-| `TaskStatus` | `TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE` | Approved workflow labels |
-| `TaskPriority` | `LOW`, `MEDIUM`, `HIGH`, `URGENT` | Approved priorities |
-| `NotificationType` | `TASK_ASSIGNED`, `TASK_REASSIGNED`, `PROJECT_MEMBER_ADDED`, `PROJECT_MEMBER_REMOVED` | Approved V1 events |
-| `LifecycleAction` | `ARCHIVE`, `RESTORE` | Technical default for the two lifecycle histories |
+| `Role` | `ADMIN`, `MANAGER`, `EMPLOYEE` | Global role of a user account |
+| `ProjectStatus` | `PLANNED`, `ACTIVE`, `ON_HOLD`, `COMPLETED` | Project workflow stage |
+| `ProjectLifecycleAction` | `ARCHIVED`, `RESTORED` | Action recorded in project lifecycle history |
+| `TaskStatus` | `TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE` | Task workflow stage |
+| `TaskPriority` | `LOW`, `MEDIUM`, `HIGH`, `URGENT` | Task urgency |
+| `TaskLifecycleAction` | `ARCHIVED`, `RESTORED` | Action recorded in task lifecycle history |
+| `NotificationType` | `TASK_ASSIGNED`, `TASK_REASSIGNED`, `PROJECT_MEMBER_ADDED`, `PROJECT_MEMBER_REMOVED` | Event that triggers an in-app notification |
 
-This inventory specifies labels only. It grants no additional transitions
-or permissions. The [decision register](open-decisions.md) covers defaults
-for new records and permissions requiring approval.
+The enums define labels only. Transition checks, authorization and persistence
+remain planned. The [decision register](open-decisions.md) covers open policies.
