@@ -1,34 +1,18 @@
 # EnterpriseFlow domain model
 
-[Issue #3](https://github.com/yassine-io/EnterpriseFlow/issues/3) · Phase 1 · Design for maintainer review
+[Issue #3](https://github.com/yassine-io/EnterpriseFlow/issues/3) · V1 design for review · [PostgreSQL model](database-model.md) · [Decision register](open-decisions.md)
 
-This design covers the V1 modular monolith. It describes the intended domain.
-The application currently has no business entities or business migrations.
+The four UML views describe one model. All persisted objects have UUIDs.
+Each multiplicity counts instances at that end per instance at the other
+end. The diagrams show selected attributes. The database model specifies
+nullable fields and foreign keys. V1 excludes comments and attachments.
 
-Review this document alongside the [PostgreSQL model](database-model.md)
-and the [decision report](open-decisions.md). The diagrams show a proposed
-mapping where the business rules leave room for a choice. The three views
-show different parts of the same model.
+**Creation conflict (D3).** An ADMIN may create a project globally, but
+the creator must become its first owner. Every owner must be an active
+member and ADMIN cannot join. No ADMIN creation flow satisfies all four
+rules. This design leaves that case open without granting an exception.
 
-## Confirmed business rules
-
-| Area | Rule |
-| --- | --- |
-| Identity | Each user has exactly one global role, either `ADMIN`, `MANAGER` or `EMPLOYEE`. |
-| Management | Each department has exactly one primary manager. A manager may manage several departments. |
-| Employment | An employee may belong to zero or one department. |
-| Membership | Project membership carries no project-specific role. |
-| Assignment | A task may be unassigned or have one assignee. |
-| Notifications | V1 delivers notifications in the application only. |
-| Exclusions | V1 excludes comments and attachments. |
-
-## UML class diagram
-
-Read a multiplicity next to a class as the number of instances of that class
-per instance at the opposite end. Attributes show selected business data.
-The database model lists keys and timestamps.
-
-### Accounts, departments and notifications
+## Accounts and departments
 
 ```mermaid
 classDiagram
@@ -54,13 +38,11 @@ classDiagram
     class Department {
         UUID id
         String name
-        String description
+        boolean enabled
     }
     class Notification {
         UUID id
-        String type
-        String title
-        String message
+        NotificationType type
         Instant readAt
     }
     User ..> Role : uses
@@ -70,73 +52,138 @@ classDiagram
     User "1" -- "0..*" Notification : receives
 ```
 
-The proposed profile links professional details to a single account. Which
-accounts require a profile is open (D1). Managing a department and belonging
-to one are independent relationships. A manager can manage two departments
-without creating two profiles. The model does not assume a separate reporting
-line for each employee (D2).
+Every user has one global role. The profile multiplicity is **0..1 for
+ADMIN** and **1 for MANAGER and EMPLOYEE**. Each profile belongs to exactly
+one account. Managing several departments never requires several profiles.
 
-The notification module records the recipient and read state. The dashboard
-can query persisted data according to the caller's permissions. It needs no
-separate domain entity for this scope.
+A department requires one enabled MANAGER from creation. An employee belongs
+to at most one department and inherits its primary manager. There is no
+separate supervisor field. Before disabling a manager, ADMIN must replace
+them in every department they manage. Record each reassignment while
+preserving profiles and historical references. Disabling an account prevents
+authentication and notification access and retains its notifications.
 
-### Projects, membership and tasks
+## Projects and membership
 
 ```mermaid
 classDiagram
     direction TB
+    class Department
     class User
     class Project {
         UUID id
-        String name
+        UUID departmentId
+        UUID createdByUserId
+        UUID ownerUserId
         ProjectStatus status
         LocalDate startDate
         LocalDate endDate
+        Instant archivedAt
     }
     class ProjectMember {
         UUID id
         Instant joinedAt
         Instant leftAt
     }
+    Department "1" -- "0..*" Project : contains
+    User "1" -- "0..*" Project : creates
+    User "1" -- "0..*" Project : owns
+    Project "1" -- "1..*" ProjectMember : membership periods
+    User "1" -- "0..*" ProjectMember : participates through
+```
+
+A project's department and original creator never change. The creator
+becomes its first owner. Each project must always have one current owner
+with an active membership in that project. This requires at least one
+membership period per project, including at creation.
+
+| Global role | Projects | Membership |
+| --- | --- | --- |
+| ADMIN | Create and manage globally, subject to D3 | Manage globally, ineligible to join |
+| MANAGER | Create and manage in authorized departments only | Manage in authorized projects, eligible to join |
+| EMPLOYEE | Cannot create or modify projects | Cannot manage membership, eligible to join |
+
+Project membership carries no extra role. Ownership does not expand global
+permissions. A transfer requires an authorized actor and a new owner who
+is an enabled MANAGER or EMPLOYEE with a profile and active membership
+in that project. The outgoing owner must transfer ownership before leaving.
+A project cannot lose its last owner. D3 covers transfer authority.
+
+A membership is active while `leftAt` is null. Removal ends that period.
+Rejoining creates a new UUID and preserves all previous periods. At most
+one period per user and project can be active at a time.
+
+### Project workflow
+
+| From | Allowed ordinary transitions |
+| --- | --- |
+| `PLANNED` | `ACTIVE` |
+| `ACTIVE` | `ON_HOLD`, `COMPLETED` |
+| `ON_HOLD` | `ACTIVE`, `COMPLETED` |
+| `COMPLETED` | None |
+
+The proposed mapping uses `archivedAt` to represent the ARCHIVED state
+separately from workflow status. Archiving preserves tasks, memberships,
+history and the underlying status. Only a dedicated restore operation can
+leave the archived state. An authorized manager can restore the project.
+Restoring a previously completed project returns it to `COMPLETED`.
+
+## Tasks
+
+```mermaid
+classDiagram
+    direction LR
+    class Project
+    class User
     class Task {
         UUID id
         String title
         TaskStatus status
         TaskPriority priority
         LocalDate dueDate
-        String blockingReason
+        Instant archivedAt
     }
-    User "1" -- "0..*" Project : owns
-    Project "1" -- "0..*" ProjectMember : includes
-    User "1" -- "0..*" ProjectMember : participates through
     Project "1" -- "0..*" Task : contains
     User "1" -- "0..*" Task : creates
     User "0..1" -- "0..*" Task : assignee
 ```
 
-The project module manages owners and members. The proposed
-`ProjectMember` represents one period of participation in one project.
-Ownership identifies responsibility for the project. Whether the owner also
-needs an explicit membership is open (D3).
+Each task belongs to one project. The optional assignee must be an active
+member of that project. MANAGER can manage details in authorized projects.
+EMPLOYEE can change only the status of their own assigned tasks. A required
+transition reason accompanies that change without granting general edit rights.
 
-The task module distinguishes the creator from the current assignee.
-Assignment requires active membership in the task's own project. A user
-who belongs only to project A cannot be assigned a task in project B.
-The outcome when an assigned member leaves is open (D4).
+- Status values are `TODO`, `IN_PROGRESS`, `BLOCKED` and `DONE`.
+- Priorities are `LOW`, `MEDIUM`, `HIGH` and `URGENT`.
+- Entering `BLOCKED` requires a blocking reason. Reopening from `DONE` to
+  `IN_PROGRESS` requires a reopening reason. Both MANAGER and EMPLOYEE
+  must supply the applicable reason, up to 1,000 characters. Preserve it
+  on the status change. Other transition rules remain open in D6.
+- Calculate overdue dynamically from `dueDate` and status. `OVERDUE` is
+  neither a stored status nor a persisted flag.
+- Logical archival retains the task, its status and its assignment.
+  Authorized managers can restore it with that state intact. Archive and
+  restore actions have their own lifecycle history.
 
-### Project and task history
+## Change history
 
 ```mermaid
 classDiagram
     direction LR
+    class Department
     class Project
     class Task
+    class DepartmentManagerHistory {
+        UUID previousManagerUserId
+        UUID newManagerUserId
+    }
     class ProjectStatusHistory {
         ProjectStatus previousStatus
         ProjectStatus newStatus
     }
     class ProjectLifecycleHistory {
         LifecycleAction action
+        ProjectStatus statusAtAction
     }
     class ProjectOwnershipHistory {
         UUID previousOwnerUserId
@@ -145,36 +192,44 @@ classDiagram
     class TaskStatusHistory {
         TaskStatus previousStatus
         TaskStatus newStatus
+        String reason
     }
     class TaskLifecycleHistory {
         LifecycleAction action
+        TaskStatus statusAtAction
+        UUID assigneeUserId
     }
     class TaskAssignmentHistory {
         UUID previousAssigneeUserId
         UUID newAssigneeUserId
     }
-    Project "1" -- "0..*" ProjectStatusHistory : status changes
-    Project "1" -- "0..*" ProjectLifecycleHistory : archives and restores
-    Project "1" -- "0..*" ProjectOwnershipHistory : owner changes
-    Task "1" -- "0..*" TaskStatusHistory : status changes
-    Task "1" -- "0..*" TaskLifecycleHistory : archives and restores
-    Task "1" -- "0..*" TaskAssignmentHistory : assignee changes
+    Department "1" -- "0..*" DepartmentManagerHistory : reassignments
+    Project "1" -- "0..*" ProjectStatusHistory : transitions
+    Project "1" -- "0..*" ProjectLifecycleHistory : archive and restore
+    Project "1" -- "0..*" ProjectOwnershipHistory : transfers
+    Task "1" -- "0..*" TaskStatusHistory : transitions
+    Task "1" -- "0..*" TaskLifecycleHistory : archive and restore
+    Task "1" -- "0..*" TaskAssignmentHistory : assignments
 ```
 
-Each history entry belongs to one project or task. The proposal records
-when the change happened and who made it. The actor can differ from either
-user affected by a transfer. The [history mappings](database-model.md#history)
-describe these additional user references. D5 and D7 cover lifecycle semantics
-and the first entry in each history.
+Each entry references exactly one parent. The proposed records include
+an ID, actor and timestamp. A user may act in many changes. The actor can
+differ from the previous and new holders. `DepartmentManagerHistory` is a
+proposed way to retain reassignments. See [history fields](database-model.md#history)
+for the user references and [transaction rules](database-model.md#transactions)
+for how changes and history stay consistent.
 
-## Review criteria
+## In-app notifications
 
-1. Trace each confirmed rule to a relationship or a constraint. Check that
-   the model allows an employee without a department and a task without an assignee.
-2. Check that transferring ownership, reassigning a task and leaving a project
-   can preserve earlier events without granting new permissions.
-3. Review the proposed database constraints and the service checks that cross
-   table boundaries. Resolve or explicitly defer each [open decision](open-decisions.md)
-   before implementing the affected feature.
-4. Keep Java enums, entities, migrations and API behavior in subsequent issues
-   after maintainer approval and merge.
+Only these events generate V1 notifications. The recipient column separates
+confirmed delivery from details awaiting review in D8.
+
+| Event | Trigger | Recipient |
+| --- | --- | --- |
+| `TASK_ASSIGNED` | An unassigned task receives an assignee | New assignee proposed |
+| `TASK_REASSIGNED` | The assignee changes | Previous and new assignees when applicable |
+| `PROJECT_MEMBER_ADDED` | A membership period opens, including re-entry | Added member proposed |
+| `PROJECT_MEMBER_REMOVED` | A membership period closes | Removed member proposed |
+
+Only an enabled recipient can access their own notifications. Account
+deactivation preserves every notification. No email delivery is in scope.

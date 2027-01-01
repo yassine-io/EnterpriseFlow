@@ -1,93 +1,102 @@
-# Domain decisions awaiting review
+# Domain decision register
 
 [Domain and UML](domain-model.md) · [PostgreSQL model](database-model.md)
 
-The [confirmed rules](domain-model.md#confirmed-business-rules) are the
-baseline. The questions below identify choices that affect implementation.
-The example mappings keep these choices visible for review. Approval of a
-diagram alone should leave unanswered questions open.
+Each entry separates approved rules from remaining questions. An open
+detail applies only to the choice identified. Proposed column names and
+history snapshots are design choices for review.
 
-## Before implementing enums
+## D1. Profiles
 
-The only confirmed value set is `Role` with `ADMIN`, `MANAGER` and
-`EMPLOYEE`. Confirm each remaining set before implementing that enum.
+**Resolved relationship.** Every profile requires one user. ADMIN has zero
+or one profile. MANAGER and EMPLOYEE each require exactly one. A profile
+cannot exist before its account.
 
-| Type | Candidate values | Decision |
-| --- | --- | --- |
-| ProjectStatus | `PLANNED`, `ACTIVE`, `ON_HOLD`, `COMPLETED` | D5 also considers `ARCHIVED`. |
-| TaskStatus | `TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE` | D6 covers transitions and reasons. |
-| TaskPriority | `LOW`, `MEDIUM`, `HIGH`, `URGENT` | D6 covers defaults. |
-| LifecycleAction | `ARCHIVE`, `RESTORE` | D5 covers project and task semantics. |
-| Notification type | No agreed event list | D8 covers delivery triggers. |
+**Open.** Which professional fields are mandatory? The database proposal
+currently requires first and last names and permits a missing job title.
 
-## Accounts and departments
+## D2. Department supervision
 
-### D1. Who needs a profile?
+**Resolved manager rules.** Every department requires an enabled MANAGER
+at creation and thereafter. A manager can manage several departments.
+The employee's single optional department determines their hierarchical
+manager. ADMIN replaces outgoing managers before deactivation. Keep
+profiles and reassignment history intact.
 
-Can an employee exist before an account is created? Must every `EMPLOYEE`
-have a profile, and may managers or administrators have one? Which
-professional fields are mandatory? The proposed unique, required profile
-reference to a user would rule out profiles created before accounts.
-Resolve this before choosing the profile key and creation workflow.
+**Open.** What happens to employees when their department is deactivated?
+How should an account role change be coordinated with existing responsibilities?
 
-### D2. How should manager reassignment and deactivation work?
+## D3. Project ownership and authority
 
-Each department needs a primary manager. Must that user be enabled and hold
-the `MANAGER` role? Must a replacement be supplied when the manager is
-deactivated or changes role? What happens to employees when a department
-is deactivated? Is there an independent direct supervisor, or does the
-department manager cover that responsibility? The model leaves a separate
-supervisor relationship out pending confirmation.
+**Resolved constraints.** Each project has one immutable department and a
+permanent creator. The creator becomes the first owner. Owners must hold
+active membership. Transfers require an enabled MANAGER or EMPLOYEE with
+a profile and active membership in the project. Transfer precedes owner
+departure. EMPLOYEE ownership grants no project editing rights.
 
-## Projects and membership
+**Conflict blocking ADMIN creation.** ADMIN has global creation rights.
+The creator must own the project and every owner must be an active member.
+Only MANAGER and EMPLOYEE may join. Which rule should change for ADMIN
+creation? No exception or alternate owner has been assumed.
 
-### D3. Who can own and manage a project?
+**Open.** Who may initiate or approve a transfer, especially when the
+current owner is an EMPLOYEE? How is a manager's authorized scope determined?
+What must happen before an owner loses account or role eligibility?
 
-Which users can own a project, who can transfer it, and must the owner
-also be an active member? Which projects may a manager administer beyond
-those they own? Decide how to handle an owner losing eligibility. These
-answers determine authorization and transfer checks. No project role or
-department-to-project relationship has been assumed.
+## D4. Membership periods
 
-### D4. What happens when membership ends?
+**Resolved lifecycle.** One active period is allowed per project and user.
+Leaving closes it and preserves history. Re-entry starts a new period with
+a new UUID. Only MANAGER and EMPLOYEE may join. ADMIN manages membership
+globally, MANAGER within authorized projects and EMPLOYEE never manages it.
 
-Can a former member rejoin? Does account deactivation end a membership?
-When tasks remain assigned, should removal be refused, clear assignments
-or require reassignment? The proposed period model preserves earlier
-memberships. The departure rule determines which changes and history
-entries must occur together.
+**Open.** Does disabling an account end its memberships? When a member
+has assigned tasks, must departure wait, clear assignments or require
+reassignment? Include archived tasks in the decision. Their assignment
+must survive archival, and assignees must remain active project members.
 
-## Workflows and history
+## D5. Project workflow and archival
 
-### D5. How do archival and restoration affect workflow?
+**Resolved transitions and restoration.** The [project workflow](domain-model.md#project-workflow)
+lists all five ordinary transitions. COMPLETED cannot return to ACTIVE.
+Only dedicated restoration returns an archived project to its prior
+status. Preserve tasks, memberships and histories. Archived tasks retain
+status and assignment. Authorized managers can restore projects and tasks.
 
-Should `ARCHIVED` be a project status, or should archival preserve the
-underlying status separately as shown in the model? Which project statuses
-and transitions are allowed? Who may archive and restore a project or task?
-Which operations remain available while archived, and what happens to a
-project's tasks on archive and restore? Resolve this before defining status
-constraints or writing lifecycle history.
+**Open.** Which status starts a new project? Who may archive projects
+and tasks? What operations remain available on archived records and on
+tasks inside an archived project? Is restoration also available to ADMIN?
 
-### D6. Which task updates are permitted?
+## D6. Task updates and overdue calculation
 
-Confirm status and priority values, initial values, transition rules and
-the fields an employee may edit. When is a blocking reason required, and
-what should remain visible after unblocking? Which dates are valid relative
-to the project? Which time zone, cutoff and task states determine whether
-a task is overdue? The model leaves overdue as a calculation.
+**Resolved rules.** The [task model](domain-model.md#tasks) fixes all four
+statuses and priorities, employee edit limits, manager scope and the two
+mandatory reasons. Reopening DONE to IN_PROGRESS is allowed. Both reasons
+are limited to 1,000 characters. Overdue derives from due date and status.
 
-### D7. What does a history entry capture?
+**Open.** Which other transitions are legal? What are the initial status
+and priority? Which project date limits apply? Which time zone, cutoff
+and statuses determine overdue, and how should missing dates be handled?
 
-Should creation record an initial status, owner or assignment? Can an
-automated action have no user actor? Which changes require a reason?
-These answers determine whether the previous value and actor can be null
-and which records must be written with each change.
+## D7. Historical records
 
-## Notifications
+**Resolved preservation.** Preserve project and task changes, manager
+reassignments and membership periods. Record the parent, actor and time
+for user actions. Keep lifecycle events separate from status changes.
+Task status and assignment updates each commit with their history.
 
-### D8. What generates an in-app notification?
+**Open.** Does creation also generate initial status or ownership entries?
+Can an automated change occur without a user actor? Are reasons required
+for any changes beyond blocking and reopening? The proposed change rows
+assume previous values for status and ownership transitions.
 
-Which events notify which recipients? Should a user receive notifications
-for their own actions? Can a read notification be marked unread again?
-Settle the trigger list and read behavior before defining notification types
-and service tests.
+## D8. Notifications
+
+**Resolved scope.** Only the [four in-app events](domain-model.md#in-app-notifications)
+generate notifications. Reassignment reaches the previous and new assignees
+when applicable. Users can access only their own notifications. Disabled
+accounts retain notifications and cannot authenticate or access them.
+
+**Open.** Confirm recipients for first assignment and membership changes.
+Does clearing the assignee count as reassignment? How should self-triggered
+events be handled? Can a recipient mark a read notification unread again?
