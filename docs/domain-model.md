@@ -306,5 +306,6 @@ Reopening a task returns it to `IN_PROGRESS`, and overdue is calculated.
 | `TaskLifecycleAction` | `ARCHIVED`, `RESTORED` | Action recorded in task lifecycle history |
 | `NotificationType` | `TASK_ASSIGNED`, `TASK_REASSIGNED`, `PROJECT_MEMBER_ADDED`, `PROJECT_MEMBER_REMOVED` | Event that triggers an in-app notification |
 
-The enums define labels only. Transition checks, authorization and persistence
-remain planned. The [decision register](open-decisions.md) covers open policies.
+The enums define labels only. [User persistence](database-model.md#user-persistence)
+stores the role name. Transition checks and authorization remain planned.
+The [decision register](open-decisions.md) covers open policies.

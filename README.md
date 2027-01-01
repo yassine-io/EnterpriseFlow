@@ -2,8 +2,8 @@
 
 EnterpriseFlow is a Java backend for an enterprise management platform. It runs
 as one Spring Boot application with packages organized by business module.
-This initial scaffold provides a health check and a database connection.
-Business APIs, authentication, entities and business migrations are still pending.
+It includes a health check, domain enums and a JPA User entity backed by
+the Flyway-managed `users` table. Authentication and business APIs are pending.
 
 ## Technology stack
 
@@ -20,7 +20,7 @@ Business APIs, authentication, entities and business migrations are still pendin
 src/main/java/com/enterpriseflow/
   EnterpriseFlowApplication.java
   auth/                 controller, service, repository, dto, mapper
-  user/                 controller, service, repository, entity, dto, mapper
+  user/                 domain, controller, service, repository, entity, dto, mapper
   employee/             controller, service, repository, entity, dto, mapper
   department/           controller, service, repository, entity, dto, mapper
   project/              controller, service, repository, entity, dto, mapper
@@ -30,7 +30,7 @@ src/main/java/com/enterpriseflow/
   common/               config, exception, response, util
 src/main/resources/
   application.properties
-  db/migration/         reserved for Flyway SQL migrations
+  db/migration/         versioned Flyway SQL migrations
 src/test/java/com/enterpriseflow/
   EnterpriseFlowApplicationTests.java
 ```
@@ -87,9 +87,10 @@ $env:DB_PASSWORD = $credential.GetNetworkCredential().Password
 .\mvnw.cmd spring-boot:run
 ```
 
-Flyway initializes its schema history on startup. There are no business tables
-yet. Hibernate validates mappings against the database and does not generate
-the schema.
+On startup, Flyway applies pending migrations, starting with
+[`V1__create_users.sql`](src/main/resources/db/migration/V1__create_users.sql).
+Hibernate validates the schema. See the [User mapping](docs/database-model.md#user-persistence)
+for normalization and storage rules.
 
 Open [the health endpoint](http://localhost:8080/actuator/health) or run
 `curl http://localhost:8080/actuator/health` from another terminal. A healthy
@@ -104,5 +105,9 @@ Stop it with Ctrl+C.
 
 On Windows, run `.\mvnw.cmd clean verify`. The tests load the application
 context, check JPA and Flyway, and call the health endpoint on a random port.
-They use H2 in PostgreSQL compatibility mode and require no database credentials.
-Use the local startup steps above to verify PostgreSQL connectivity separately.
+By default the persistence tests use H2 in PostgreSQL compatibility mode.
+To run `UserPersistenceTests` against PostgreSQL, set `USER_TEST_DB_URL`
+(a JDBC URL), `USER_TEST_DB_USERNAME` and `USER_TEST_DB_PASSWORD` for an
+empty, disposable test database. Run `./mvnw -Dtest=UserPersistenceTests test`
+or `.\mvnw.cmd -Dtest=UserPersistenceTests test` on Windows. Flyway applies
+migrations to that database. Test data rolls back after each test.
