@@ -7,10 +7,9 @@ Each multiplicity counts instances at that end per instance at the other
 end. The diagrams show selected attributes. The database model specifies
 nullable fields and foreign keys. V1 excludes comments and attachments.
 
-**Review required.** The [D3 proposal](open-decisions.md#d3-project-ownership-and-authority)
-keeps ADMIN as creator and assigns initial ownership to the selected
-department's primary manager. The existing creator-as-owner rule remains
-in force pending explicit approval.
+[D3 is resolved](open-decisions.md#d3-project-ownership-and-authority).
+For an ADMIN-created project, the administrator is the permanent creator
+and the department's primary manager is the initial owner and first member.
 
 ## Accounts and departments
 
@@ -69,8 +68,14 @@ Their existing notifications and history remain intact.
 ```mermaid
 classDiagram
     direction TB
-    class Department
-    class User
+    class Department {
+        UUID id
+        UUID managerUserId
+    }
+    class User {
+        Role role
+        boolean enabled
+    }
     class Project {
         UUID id
         UUID departmentId
@@ -87,8 +92,8 @@ classDiagram
         Instant leftAt
     }
     Department "1" -- "0..*" Project : contains
-    User "1" -- "0..*" Project : creates
-    User "1" -- "0..*" Project : owns
+    User "1" -- "0..*" Project : original creator
+    User "1" -- "0..*" Project : current owner
     Project "1" -- "1..*" ProjectMember : membership periods
     User "1" -- "0..*" ProjectMember : participates through
 ```
@@ -99,20 +104,9 @@ owner in the same project. The UML lower bound of one membership period
 counts all periods. The service must also ensure one of them is open for
 the owner at commit.
 
-Under the approved rule the creator becomes the initial owner. An authorized
-MANAGER creates the project and joins it in the same transaction. ADMIN
-has global creation rights but cannot join, so the current rules prevent
-that transaction for ADMIN.
-
-**Proposed ADMIN exception, pending confirmation.** Record the ADMIN in
-`createdByUserId` and the department's primary manager in `ownerUserId`.
-Open a membership for that manager only. If the manager is ineligible,
-abort creation. Future transfers change the owner while preserving the
-creator. See the [transaction checks](database-model.md#transactions).
-
 | Global role | Projects | Membership |
 | --- | --- | --- |
-| ADMIN | Create and manage globally, subject to D3 | Manage globally, ineligible to join |
+| ADMIN | Create and manage in any department | Manage globally, ineligible to join |
 | MANAGER | Create and manage in authorized departments only | Manage in authorized projects, eligible to join |
 | EMPLOYEE | Cannot create or modify projects | Cannot manage membership, eligible to join |
 
@@ -120,11 +114,46 @@ Project membership carries no extra role. Ownership does not expand global
 permissions. A transfer requires an authorized actor and a new owner who
 is an enabled MANAGER or EMPLOYEE with a profile and active membership
 in that project. The outgoing owner must transfer ownership before leaving.
-A project cannot lose its last owner. D3 covers transfer authority.
+A project cannot lose its last owner. The exact scope of transfer authority
+remains [open for review](open-decisions.md#transfer-authority).
 
 A membership is active while `leftAt` is null. Removal ends that period.
 Rejoining creates a new UUID and preserves all previous periods. At most
 one period per user and project can be active at a time.
+
+### Project creation
+
+An authorized MANAGER becomes the creator, initial owner and first active
+member of the project they create. For ADMIN creation the service records
+the acting ADMIN as creator and automatically adds the selected department's
+primary manager as the first active `ProjectMember` and initial owner.
+ADMIN receives no membership. Reject creation if the department lacks an
+eligible active MANAGER. Never substitute another owner.
+
+```mermaid
+sequenceDiagram
+    actor A as ADMIN
+    participant S as Project service
+    participant DB as PostgreSQL
+    A->>S: Create project in selected department
+    S->>DB: Begin transaction and lock department
+    DB-->>S: Primary manager, account and profile
+    alt Missing or ineligible primary manager
+        S->>DB: Roll back
+        S-->>A: Reject creation
+    else Enabled MANAGER with a profile
+        S->>DB: Insert project with ADMIN creator and manager owner
+        S->>DB: Open first membership for manager only
+        S->>DB: Record initial ownership and member addition
+        S->>DB: Commit together
+        S-->>A: Project created
+    end
+```
+
+The [creation transaction](database-model.md#project-creation) rolls back
+all writes on failure. After creation, the stored owner identifies the
+responsible user even if the department changes managers. A transfer
+changes the owner and appends history while preserving the creator.
 
 ### Project workflow
 
@@ -223,11 +252,16 @@ classDiagram
     Department "1" -- "0..*" DepartmentManagerHistory : reassignments
     Project "1" -- "0..*" ProjectStatusHistory : transitions
     Project "1" -- "0..*" ProjectLifecycleHistory : archive and restore
-    Project "1" -- "0..*" ProjectOwnershipHistory : transfers
+    Project "1" -- "1..*" ProjectOwnershipHistory : initial owner and transfers
     Task "1" -- "0..*" TaskStatusHistory : transitions
     Task "1" -- "0..*" TaskLifecycleHistory : archive and restore
     Task "1" -- "0..*" TaskAssignmentHistory : assignments
 ```
+
+Each project has an initial `ProjectOwnershipHistory` entry. Only that
+entry has no previous owner. Its actor is the creator and its new owner
+is the first active member. Each transfer appends the previous and new
+owners, the acting user and the change time.
 
 Every history entry references one parent and has a UUID, a user actor
 and a change timestamp. A user may act in many changes and may differ

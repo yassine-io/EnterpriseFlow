@@ -7,8 +7,9 @@
 **Business proposal** requires maintainer approval before implementation.
 Unless marked as approved, recommendations below confer no permissions.
 
-The first policy decision is [ADMIN project creation](#d3-project-ownership-and-authority).
-The proposed exception changes who owns a project at creation.
+[D3 is resolved](#d3-project-ownership-and-authority). Business proposals
+elsewhere in this register remain open, including the separate question
+of [transfer authority](#transfer-authority).
 
 ## D1. Profiles
 
@@ -41,45 +42,46 @@ design confirmation in D7.
 **Business proposals.** Deactivating a department could leave employees
 reporting through an inactive department. First move them or clear their
 optional department link. Block deactivation while projects remain
-unarchived. Retain the
-department and its manager reference for history. Because a project's
-department is immutable, an unfinished project would delay deactivation.
+unarchived. Retain the department and its manager reference for history.
+An unfinished project would delay deactivation because its department
+cannot change.
 For role changes, require replacement managers and resolution of any
 incompatible ownership or membership before changing the role. This
 prevents a demotion from silently moving work.
 
 ## D3. Project ownership and authority
 
-**Approved.** Each project has one immutable department and a
-permanent creator. The creator becomes the first owner. Owners must hold
-active membership. Transfers require an enabled MANAGER or EMPLOYEE with
-a profile and active membership in the project. Transfer precedes owner
+**D3 — RESOLVED.** The maintainer approved the ADMIN creation rule.
+Each project has one immutable department, a permanent creator and one
+current owner. The owner must always be an active member of that project.
+
+**Approved.** ADMIN can create a project in any department. Record ADMIN
+as `created_by_user_id`. Set `owner_user_id` to the selected department's
+primary active MANAGER and automatically add that manager as the first
+active `ProjectMember`. ADMIN does not become a member. Reject creation
+if no eligible active department manager exists.
+
+| Acting user | Permanent creator | Initial owner and first active member |
+| --- | --- | --- |
+| ADMIN | Acting administrator | Selected department's primary manager |
+| Authorized MANAGER | Acting manager | Acting manager |
+| EMPLOYEE | Creation prohibited | No membership |
+
+**Technical default.** Coordinate creation with manager replacement.
+Validate the manager's enabled account, MANAGER role and required profile
+inside the [creation transaction](database-model.md#project-creation).
+Commit the project, membership, initial ownership history and applicable
+notifications together. This preserves the creator's identity through
+future transfers without admitting an ADMIN to membership.
+
+### Transfer authority
+
+**Approved.** Transfers require an enabled MANAGER or EMPLOYEE with a
+profile and active membership in the project. Transfer precedes owner
 departure. EMPLOYEE ownership grants no project editing rights.
 
-**Conflict blocking ADMIN creation.** ADMIN has global creation rights.
-The creator must own the project and every owner must be an active member.
-Only MANAGER and EMPLOYEE may join. No valid ADMIN creation transaction
-exists under all four rules.
-
-**Business proposal requiring explicit confirmation.** Make one exception
-to creator-as-owner for ADMIN creation. Keep ADMIN as the immutable
-creator. Make the selected department's primary manager the initial
-operational owner and add that manager as an active member in the same
-transaction. ADMIN receives no membership. This preserves accountability
-and membership eligibility. A subsequent department manager replacement
-does not itself transfer an existing project.
-
-| Creator | Permanent creator | Initial owner and first member | Decision |
-| --- | --- | --- | --- |
-| Authorized MANAGER | Acting manager | Acting manager | Approved |
-| ADMIN | Acting administrator | Department's primary manager | Proposed only |
-| EMPLOYEE | No project | No membership | Creation prohibited |
-
-**Technical default.** Guard creation against concurrent manager replacement.
-Read the selected department and verify the proposed owner is enabled,
-eligible and has a profile inside the creation transaction. If validation
-fails, persist neither project nor membership. Never fall back to ADMIN
-ownership.
+**Open business decision.** Which authorized actors may initiate transfers,
+and how should changes in account eligibility be coordinated with them?
 
 **Business proposals.** To define authorization without adding project
 roles, limit MANAGER scope to departments they currently manage. Allow
@@ -167,11 +169,13 @@ for user actions. Keep lifecycle events separate from status changes.
 Task status and assignment updates each commit with their history.
 
 **Technical default.** Record changes as append-only rows, each with a
-parent, user actor, timestamp and before/after values. Derive the initial
-owner or status from the first change's previous value, or the current
-value if unchanged. This avoids synthetic creation transitions and keeps
-the original creator distinct from the initial owner. A first task assignment
-still records the change from no assignee to a user.
+parent, user actor, timestamp and before/after values. Create an explicit
+[initial ownership entry](database-model.md#ownership-history) even if
+ownership never changes. Only this entry has a null previous owner.
+Transfers append both owners without rewriting the initial record.
+For workflow status, derive the initial value from the first change's
+previous value or the current value if unchanged. A first task assignment
+records the change from no assignee to a user.
 
 **Design confirmation.** Use `DepartmentManagerHistory` for replacements.
 This adds one table with references to the department, actor and both
@@ -180,7 +184,7 @@ managers. Recording reassignment history is already required.
 **Business proposals.** Limit V1 changes to identifiable user actors and
 require no further reasons beyond blocking and reopening. Automated
 changes would need a separate actor policy. Confirm whether audits also
-require explicit creation entries before finalizing history nullability.
+require explicit initial status entries for projects and tasks.
 
 ## D8. Notifications
 

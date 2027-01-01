@@ -37,7 +37,11 @@ business tables or migrations are implemented here.
   A profile references one account and at most one department. Leave
   `departments.manager_user_id` non-unique to permit multiple departments.
 - Check `projects.end_date IS NULL OR projects.end_date >= projects.start_date`.
-  Keep department and creator immutable in the project service.
+  The three project references are required. Enforce
+  `projects.department_id NOT NULL`, `projects.created_by_user_id NOT NULL`
+  and `projects.owner_user_id NOT NULL` with the foreign keys above.
+  Keep department and creator immutable in the project service. Creator
+  and owner may reference the same user for MANAGER creation.
 - Check `left_at IS NULL OR left_at >= joined_at`. A partial unique index
   permits a new period on re-entry while preventing duplicate open memberships.
 
@@ -75,13 +79,37 @@ confirmation. Its proposed fields support the required reassignment history.
 | `department_manager_history` | `department_id` → `departments` | `previous_manager_user_id`, `new_manager_user_id` |
 | `project_status_history` | `project_id` → `projects` | `previous_status`, `new_status` |
 | `project_lifecycle_history` | `project_id` → `projects` | `action`, `previous_archived_at?`, `new_archived_at?`, `status_at_action` |
-| `project_ownership_history` | `project_id` → `projects` | `previous_owner_user_id`, `new_owner_user_id` |
+| `project_ownership_history` | `project_id` → `projects` | `previous_owner_user_id?`, `new_owner_user_id` |
 | `task_status_history` | `task_id` → `tasks` | `previous_status`, `new_status`, `reason?` |
 | `task_assignment_history` | `task_id` → `tasks` | `previous_assignee_user_id?`, `new_assignee_user_id?` |
 | `task_lifecycle_history` | `task_id` → `tasks` | `action`, `previous_archived_at?`, `new_archived_at?`, `status_at_action`, `assignee_user_id?` |
 
-These rows describe changes. Require different old and new values for
-transfers, reassignments and status transitions. For task assignments,
+### Ownership history
+
+Insert the initial row on creation. Set `previous_owner_user_id` to null,
+`new_owner_user_id` to the initial owner, `changed_by_user_id` to the creator
+and `changed_at` to the creation time. For ADMIN creation the actor and
+new owner are different users. For MANAGER creation they are the same.
+
+A partial unique index permits at most one initial row per project.
+The creation transaction ensures that the row exists.
+
+```sql
+CREATE UNIQUE INDEX uq_project_ownership_initial
+    ON project_ownership_history (project_id)
+    WHERE previous_owner_user_id IS NULL;
+```
+
+On transfer, copy the locked project's current owner into
+`previous_owner_user_id`. Require a different eligible new owner and
+append the actor and timestamp. Never update a prior entry. The null
+previous owner appears only in the initial history row. The project
+itself always has an owner.
+
+### Other history constraints
+
+Require different old and new values for transfers, reassignments and
+status transitions. For task assignments,
 `previous_assignee_user_id IS DISTINCT FROM new_assignee_user_id` handles
 first assignment, reassignment and removal while rejecting two nulls.
 
@@ -132,9 +160,8 @@ before writing. A failed check or history insert rolls back the change.
 | Create account or change role | Check one global role. Ensure MANAGER and EMPLOYEE have exactly one profile at commit. ADMIN may have none. A unique profile FK alone enforces only the upper bound. |
 | Create department or replace manager | Require an enabled MANAGER with a profile. On replacement update the manager FK and append manager history. Resolve employee supervision through the department, leaving profiles intact. |
 | Disable manager | ADMIN appoints a replacement for each managed department first. Coordinate with concurrent appointments and verify no department still points to that manager. Retain the account and history. D3 and D4 cover other outstanding responsibilities. |
-| Create project as MANAGER | Check department authorization and creator eligibility. Set creator and owner to the acting manager. Insert the project and the manager's active membership together. |
-| ADMIN creation, proposed only | Pending [D3 approval](open-decisions.md#d3-project-ownership-and-authority), lock the department and verify its current primary manager is enabled, holds MANAGER and has a profile. Set `created_by_user_id` to ADMIN and `owner_user_id` to that manager. Insert the manager's active membership only. Roll back if the manager is ineligible. |
-| Transfer ownership | Check transfer authority and lock the project and candidate membership. Require an enabled MANAGER or EMPLOYEE with a profile and an open period for this project. Update only the owner reference and append ownership history. Preserve the creator. |
+| Create project | Follow the [creation transaction](#project-creation) for both ADMIN and authorized MANAGER. |
+| Transfer ownership | Check transfer authority and lock the project, candidate account and membership. Require an enabled MANAGER or EMPLOYEE with a profile and an open period for this project. Update the owner reference and append [ownership history](#ownership-history) atomically. Preserve department, creator, past owners and membership periods. |
 | Add or remove member | Check management scope. Only MANAGER and EMPLOYEE can join. Insert a fresh period or set `left_at`. Serialize removal with transfers and assignments. Require ownership transfer before owner departure. D4 remains open for members with assigned tasks. |
 | Assign task | Verify project authorization and an open same-project membership for a non-null assignee. Coordinate with departure. Write the assignee and assignment history atomically. |
 | Change task status | Validate actor, assignment, transition and reason. Write status and status history atomically. An EMPLOYEE may change only the status of their assigned task and supply the required reason. |
@@ -148,7 +175,31 @@ the recipient policy once confirmed in D8. Authenticate enabled accounts
 only. Scope every notification read or update to the enabled recipient.
 A recipient FK cannot authorize access.
 
-## Verification planned for implementation
+### Project creation
+
+[D3 is resolved](open-decisions.md#d3-project-ownership-and-authority).
+Execute these steps in one service transaction.
+
+1. Authorize the acting user. ADMIN may select any department. MANAGER
+   may select only an authorized department. Reject EMPLOYEE creation.
+2. Lock the selected department against concurrent reassignment. Check
+   its primary manager's account and profile under the same transaction,
+   coordinating with account deactivation and role changes. Reject creation
+   if the manager is missing, disabled, lacks the MANAGER role or has no
+   profile. A user FK alone cannot enforce these checks.
+3. Insert the project with the selected `department_id`. Set
+   `created_by_user_id` to the authenticated creator. For ADMIN creation,
+   set `owner_user_id` to the department's `manager_user_id`. For MANAGER
+   creation, set it to the authorized acting manager.
+4. Automatically insert the first `project_members` row with a fresh UUID,
+   this project ID, the initial owner's user ID, `joined_at` set and
+   `left_at` null. Never insert an ADMIN membership.
+5. Insert the [initial ownership row](#ownership-history) and apply the
+   `PROJECT_MEMBER_ADDED` trigger. Check the owner's open membership before
+   commit. Any failure rolls back the project, membership, ownership history
+   and notifications together.
+
+## Acceptance criteria for implementation
 
 Run versioned migrations against PostgreSQL and check these outcomes.
 
@@ -159,6 +210,11 @@ Run versioned migrations against PostgreSQL and check these outcomes.
 | History or notification insert fails | The related operation and its side effects roll back together. |
 | Restore a completed project or assigned task | The workflow status and task assignment survive. Lifecycle timestamps reflect both operations. |
 | Disabled account or another recipient reads a notification | Access is denied and the original row remains. |
-| ADMIN creation if D3 is approved | ADMIN remains creator, only the eligible manager joins and owns the project. No partial project survives a failed eligibility check. |
+| ADMIN A creates in department D managed by M | The project references D, creator A and owner M. M has the first active membership, A has none. Initial history records A acting and ownership changing from null to M. |
+| Department manager missing, disabled, wrong role or without profile | Creation fails. No project, membership, history or notification survives. |
+| Authorized MANAGER creates a project | The acting manager is creator, owner and first active member. Initial history records that manager as actor and new owner. |
+| EMPLOYEE or out-of-scope MANAGER tries to create | No project or dependent records are created. |
+| Authorized transfer from M to eligible member N | Owner changes to N. Department, creator and initial history remain unchanged. A new entry records M to N, actor and time. |
+| Candidate has only a closed membership or belongs to a different project | Reject transfer. Preserve current owner and history. |
 
 These are planned integration checks. This design does not exercise them.
